@@ -1,0 +1,80 @@
+"""Shared protocol: data loading, label-delay scenarios, LightGBM helper, evaluation.
+Identical to 03_baselines.py so numbers are comparable."""
+import os
+import numpy as np, pandas as pd, lightgbm as lgb
+from sklearn.metrics import average_precision_score, roc_auc_score
+
+D = os.environ.get("MULE_D", "./data")          # MULE_D/MULE_R switch dataset (e.g. LI-Small)
+R = os.environ.get("MULE_R", "./results")
+TAG = os.environ.get("MULE_TAG", "")                                     # "" = HI-Small, "li" = LI-Small
+DAY = 1440
+T_TRAIN_END = 5 * DAY
+P = dict(objective="binary", learning_rate=0.1, num_leaves=63, min_child_samples=5,
+         feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
+ROUNDS = 200
+U_SUB = 150_000
+
+acc = pd.read_parquet(f"{D}/accounts.parquet")
+tr = pd.read_parquet(f"{D}/feat_train.parquet")
+te = pd.read_parquet(f"{D}/feat_test.parquet")
+FEATS = [c for c in tr.columns if c not in ("acct_idx", "y_window")]
+Xtr, Xte = tr[FEATS].values, te[FEATS].values
+ytr = tr.y_window.values
+flt = acc.first_launder_t.values
+
+
+def scenario(delay, c, seed):
+    """Same RNG seeding as 03_baselines.py -> identical labelled sets."""
+    rng = np.random.default_rng(1000 * seed + int(100 * c) + 7 * delay)
+    pos = np.flatnonzero(ytr == 1)
+    dl = rng.exponential(delay * DAY, len(pos)) if delay > 0 else np.zeros(len(pos))
+    disc = pos[flt[tr.acct_idx.values[pos]] + dl <= T_TRAIN_END]
+    lab = disc[rng.random(len(disc)) < c] if c < 1 else disc
+    if len(lab) < 5:
+        lab = rng.choice(disc, 5, replace=False)
+    s = np.zeros(len(tr), int)
+    s[lab] = 1
+    return s, lab, rng, len(disc) / len(pos)
+
+
+def fit_predict(X, y, Xp, seed, balanced=True, raw=False, hp=None):
+    """hp: optional tuned hyper-parameters {"num_leaves", "learning_rate", "rounds", ...} (see 14_tune.py)."""
+    w = np.where(y == 1, (y == 0).sum() / max(1, y.sum()), 1.0) if balanced else None
+    hp = dict(hp or {})
+    rounds = hp.pop("rounds", ROUNDS)
+    m = lgb.train({**P, **hp, "seed": seed}, lgb.Dataset(X, y, weight=w), rounds)
+    return m.predict(Xp, raw_score=raw)
+
+
+def sample(idx, rng, k):
+    return idx if len(idx) <= k else rng.choice(idx, k, replace=False)
+
+
+def evaluate(score, exclude_idx):
+    keep = ~np.isin(te.acct_idx.values, exclude_idx)
+    y = te.y_window.values[keep]
+    s = score[keep]
+    new = (flt[te.acct_idx.values[keep]] >= T_TRAIN_END) | (y == 0)
+    out = {}
+    for name, mask in (("all", np.ones_like(y, bool)), ("new", new)):
+        yy, ss = y[mask], s[mask]
+        k1 = max(1, int(0.01 * len(yy)))
+        kp = int(yy.sum())
+        order = np.argsort(-ss)
+        out[name] = dict(auprc=average_precision_score(yy, ss), auroc=roc_auc_score(yy, ss),
+                         recall_at_1pct=yy[order[:k1]].sum() / kp, prec_at_k=yy[order[:kp]].mean(), n_pos=kp)
+    return out
+
+
+def oof_pu_score(s, rng, seed, K=3):
+    """Out-of-fold naive-PU (labelled vs unlabelled) LightGBM logit for every train account."""
+    sc = np.zeros(len(s))
+    fold = rng.integers(0, K, len(s))
+    for k in range(K):
+        trn = np.flatnonzero(fold != k)
+        L = trn[s[trn] == 1]
+        U = sample(trn[s[trn] == 0], rng, U_SUB)
+        i = np.concatenate([L, U])
+        tst = np.flatnonzero(fold == k)
+        sc[tst] = fit_predict(Xtr[i], s[i], Xtr[tst], seed * 10 + k, raw=True)
+    return sc
