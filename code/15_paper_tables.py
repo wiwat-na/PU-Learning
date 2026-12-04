@@ -175,9 +175,10 @@ open(f"{P}/tables/prior.tex", "w").write("\n".join(L))
 
 # filter vs BaggingPU, broken down by labeled fraction c (Wilcoxon over delay x seed pairs)
 FB = [r"\begin{table}[!t]", r"\centering", r"\caption{Effect of the inverted-FLOPTICS filter on \BagPU\ by labeled fraction $c$: "
-      r"mean $\Delta$AUPRC, wins/losses over delay$\times$seed pairs, and Wilcoxon signed-rank $p$ (uncorrected).}", r"\label{tab:filterc}",
+      r"mean $\Delta$AUPRC, wins/losses over delay$\times$seed runs, and wins/losses over the mean delays after averaging the seeds. "
+      r"The runs share one graph and test window, so the counts describe consistency within this benchmark; no significance test is applied.}", r"\label{tab:filterc}",
       r"\footnotesize", r"\setlength{\tabcolsep}{3pt}", r"\begin{tabular}{lcccc}", r"\toprule",
-      r"Dataset & $c$ & $\Delta$AUPRC & W/L & $p$ \\", r"\midrule"]
+      r"Dataset & $c$ & $\Delta$AUPRC & W/L (runs) & W/L (delays) \\", r"\midrule"]
 for name, df in (("HI-Small", hi), ("LI-Small", li), ("PaySim, no bal.", ps), ("HI-Small, no fmt.", nofmt)):
     if df is None:
         continue
@@ -185,8 +186,8 @@ for name, df in (("HI-Small", hi), ("LI-Small", li), ("PaySim, no bal.", ps), ("
     pv = d.pivot_table(index=["delay_days", "c", "seed"], columns="model", values="auprc")
     for c in sorted(pv.index.get_level_values("c").unique(), reverse=True):
         x = (pv["BaggingPU+InvFL-filter"] - pv["BaggingPU"]).xs(c, level="c").dropna()
-        pval = wilcoxon(x).pvalue if (x != 0).any() else 1.0
-        FB.append(f"{name} & {c * 100:.0f}\\% & {x.mean():+.4f} & {(x > 0).sum()}/{(x < 0).sum()} & {pval:.3g} \\\\")
+        xd = x.groupby(level="delay_days").mean()
+        FB.append(f"{name} & {c * 100:.0f}\\% & {x.mean():+.4f} & {(x > 0).sum()}/{(x < 0).sum()} & {(xd > 0).sum()}/{(xd < 0).sum()} \\\\")
     FB.append(r"\midrule")
 FB = FB[:-1] + [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
 open(f"{P}/tables/filterc.tex", "w").write("\n".join(FB))

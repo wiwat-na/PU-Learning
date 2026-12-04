@@ -32,10 +32,14 @@ ytr, yte = tr.y_window.values, te.y_window.values
 T_END = 248
 P = dict(objective="binary", learning_rate=0.1, num_leaves=63, min_child_samples=5, feature_fraction=0.8,
          bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
+# MULE_DETERMINISTIC=1: bit-identical re-runs (LightGBM deterministic mode); default off = settings used for the paper
+if os.environ.get("MULE_DETERMINISTIC") == "1":
+    P.update(deterministic=True, force_col_wise=True)
 K, NEG_SUB = 3, 100_000
 fft = tr.first_fraud_t.values
 ACT = (tr.in_cnt.fillna(0).values + tr.out_cnt.fillna(0).values).astype(float)   # for the feature-dependent delay
 te_seen = te.acct.isin(tr.acct).values
+FIXED = ~te.acct.isin(tr.acct[tr.y_window.values == 1]).values   # fixed candidate set: no fraud received in the training window
 
 
 def fit_predict(X, y, Xp, seed, balanced=True, raw=False, hp=None):
@@ -49,11 +53,11 @@ def evaluate(score, excl_accts):
     y, s = yte[keep], score[keep]
     new = (~te_seen[keep]) | (y == 0)
     out = {}
-    for name, m in (("all", np.ones_like(y, bool)), ("new", new)):
-        yy, ss = y[m], s[m]
+    for name, yy, ss in (("all", y, s), ("new", y[new], s[new]), ("fixed", yte[FIXED], score[FIXED])):
         o = np.argsort(-ss); k1 = max(1, int(0.01 * len(yy))); kp = int(yy.sum())
         out[name] = dict(auprc=average_precision_score(yy, ss), auroc=roc_auc_score(yy, ss),
-                         recall_at_1pct=yy[o[:k1]].sum() / kp, prec_at_k=yy[o[:kp]].mean(), n_pos=kp)
+                         recall_at_1pct=yy[o[:k1]].sum() / kp, prec_at_k=yy[o[:kp]].mean(), n_pos=kp,
+                         n_cand=len(yy), prevalence=kp / len(yy), n_excluded=len(yte) - len(yy))
         for b in BUDGETS:
             kb = max(1, int(round(b * len(yy)))); tp = int(yy[o[:kb]].sum())
             out[name].update({f"p_at_{b * 100:g}pct": tp / kb, f"r_at_{b * 100:g}pct": tp / max(1, kp), f"tp_at_{b * 100:g}pct": tp})

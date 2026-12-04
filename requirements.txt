@@ -1,9 +1,10 @@
-numpy>=2.0
-pandas>=2.2
-scipy>=1.13
-scikit-learn>=1.5
-lightgbm>=4.3
-pyarrow>=15
-matplotlib>=3.8
-torch>=2.3
-igraph>=0.11
+# Exact versions used for the results in the paper (Python 3.13.18, CPU only).
+numpy==2.5.3
+pandas==3.0.5
+scipy==1.18.1
+scikit-learn==1.9.1
+lightgbm==4.7.0
+pyarrow==26.0.1
+matplotlib==3.11.2
+torch==2.15.0
+igraph==1.0.0

@@ -12,6 +12,9 @@ DAY = 1440
 T_TRAIN_END = int(float(os.environ.get("MULE_TEND_DAYS", 5)) * DAY)   # end of the training window
 P = dict(objective="binary", learning_rate=0.1, num_leaves=63, min_child_samples=5,
          feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
+# MULE_DETERMINISTIC=1: bit-identical re-runs (LightGBM deterministic mode); default off = settings used for the paper
+if os.environ.get("MULE_DETERMINISTIC") == "1":
+    P.update(deterministic=True, force_col_wise=True)
 ROUNDS = 200
 U_SUB = 150_000
 
@@ -23,6 +26,8 @@ Xtr, Xte = tr[FEATS].values, te[FEATS].values
 ytr = tr.y_window.values
 flt = acc.first_launder_t.values
 ACT = (tr.in_cnt.values + tr.out_cnt.values).astype(float)          # activity, only used by the feature-dependent delay
+_f = flt[te.acct_idx.values]                        # first illicit time; -1 = never illicit
+FIXED = ~((_f >= 0) & (_f < T_TRAIN_END))          # fixed candidate set: test accounts with no illicit activity before the cut-off
 BUDGETS = (0.001, 0.005, 0.01, 0.05)                                  # alert budgets (share of scored accounts)
 
 
@@ -60,14 +65,15 @@ def evaluate(score, exclude_idx):
     s = score[keep]
     new = (flt[te.acct_idx.values[keep]] >= T_TRAIN_END) | (y == 0)
     out = {}
-    for name, mask in (("all", np.ones_like(y, bool)), ("new", new)):
-        yy, ss = y[mask], s[mask]
+    sets = [("all", y, s), ("new", y[new], s[new]),
+            ("fixed", te.y_window.values[FIXED], score[FIXED])]   # same accounts in every scenario
+    for name, yy, ss in sets:
         k1 = max(1, int(0.01 * len(yy)))
         kp = int(yy.sum())
         order = np.argsort(-ss)
         out[name] = dict(auprc=average_precision_score(yy, ss), auroc=roc_auc_score(yy, ss),
                          recall_at_1pct=yy[order[:k1]].sum() / kp, prec_at_k=yy[order[:kp]].mean(), n_pos=kp,
-                         **budget_metrics(yy, order))
+                         n_cand=len(yy), prevalence=kp / len(yy), n_excluded=len(te) - len(yy), **budget_metrics(yy, order))
     return out
 
 

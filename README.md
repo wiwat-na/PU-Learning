@@ -29,13 +29,16 @@ Run every step from the repository root:
 bash run_all.sh
 ```
 
-`run_all.sh` lists each step in order with a comment; steps can be run one at a time. All experiments run on CPU (sections 1-5 take about 12-15 hours and section 6 about 17 hours on a 4-core machine with 16 GB RAM). Intermediate files go to `data/`, results to `results/`, and the LaTeX tables and figures to `paper/tables/` and `paper/figs/`.
+`run_all.sh` lists each step in order with a comment; steps can be run one at a time. All experiments run on CPU (sections 1-5 take about 12-15 hours section 6 about 17 hours and section 7 about 6 hours on a 4-core machine with 16 GB RAM). Intermediate files go to `data/`, results to `results/`, and the LaTeX tables and figures to `paper/tables/` and `paper/figs/`.
 
 ### Revision checks
 `run_all.sh` section 5 reproduces the validity checks: `16_build_windows.py` builds features for arbitrary windows (forward-chaining folds and a non-overlapping tuning split, transforms fitted on the training window only), `delays.py` provides exponential, uniform and log-normal delays (`MULE_DELAY_DIST`), `17_scar_check.py` measures how far label delay moves labeling from SCAR, and `18_revision_tables.py` writes the corresponding LaTeX tables.
 
 ### Protocol used in the paper (section 6 of `run_all.sh`)
 The results in the paper use section 6: hyper-parameters are selected on a split inside the training window (AMLworld: train 1-3 Sep, validate 4-5 Sep, 5 tuning seeds; a pre-specified default is used when the validation window has fewer than 10 PU positives), the selected configuration is refitted on 1-5 Sep and tested on 6-10 Sep. Forward-chaining folds repeat the selection inside each fold. Assertions in `14_tune.py`, `08_main_grid.py` and `common.py` stop a run if the tuning windows are not ordered, if the tuning validation window reaches into the test window, or if an account labeled in training is scored in the test set. Section 6 also runs the activity-dependent delay (`MULE_DELAY_DIST=featdep`), the alternative density filters, soft and random demotion, alert-budget metrics, and the runtime/memory benchmark.
+
+### Fixed candidate set (section 7 of `run_all.sh`)
+Section 7 re-runs the three main grids and also scores every method on a fixed candidate set that is the same for every scenario (AMLworld: test accounts with no illicit activity before the end of the training window; PaySim: accounts that received no fraud in the training window). The CSVs gain `eval == "fixed"` rows and the columns `n_cand`, `prevalence` and `n_excluded`; `22_fixed_set_table.py` writes the comparison table. See `REPRODUCIBILITY.md` for versions, seeds and run-to-run variation.
 
 ## Code overview
 
@@ -58,6 +61,7 @@ The results in the paper use section 6: hyper-parameters are selected on a split
 | `code/density_filters.py` | Label-free kNN (2-D, 10-D), DBSCAN and OPTICS filters matched to the FLOPTICS core coverage. |
 | `code/19_supplementary.py` | Supplementary tables (per-scenario AUPRC and recall@1%). |
 | `code/20_density_runtime.py`, `code/21_rerank_tables.py` | Runtime and peak memory of the density methods; tables for re-ranking, alert budgets and density filters. |
+| `code/22_fixed_set_table.py` | Operational versus fixed candidate set: AUPRC, rank agreement and set sizes (revision 3). |
 | `code/exploratory/` | Earlier exploratory experiments reported as negative findings (FLOPTICS on low-dimensional embeddings, first baselines). Not needed to reproduce the paper. |
 
 Environment variables `MULE_D`, `MULE_R`, `MULE_TAG`, `MULE_SRC` and `MULE_PAT` switch the scripts to another AMLworld graph (see the LI-Small section of `run_all.sh`).

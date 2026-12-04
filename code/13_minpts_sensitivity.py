@@ -1,3 +1,4 @@
+import os
 """Step 13: sensitivity of inverted FLOPTICS to MinPts and bin_size (label-free 2-D PCA embedding).
 
 For each (bin_size, MinPts): dense-core share, mule rate in core vs noise (train and test window),
@@ -18,6 +19,9 @@ DS = sys.argv[1] if len(sys.argv) > 1 else "hi"
 R = "./results"
 P = dict(objective="binary", learning_rate=0.1, num_leaves=63, min_child_samples=5, feature_fraction=0.8,
          bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
+# MULE_DETERMINISTIC=1: bit-identical re-runs (LightGBM deterministic mode); default off = settings used for the paper
+if os.environ.get("MULE_DETERMINISTIC") == "1":
+    P.update(deterministic=True, force_col_wise=True)
 
 if DS == "hi":
     D = "./data"

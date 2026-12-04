@@ -16,6 +16,9 @@ from delays import draw_delay
 ROOT = "."
 P = dict(objective="binary", learning_rate=0.05, num_leaves=15, min_child_samples=10, feature_fraction=0.8,
          bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
+# MULE_DETERMINISTIC=1: bit-identical re-runs (LightGBM deterministic mode); default off = settings used for the paper
+if os.environ.get("MULE_DETERMINISTIC") == "1":
+    P.update(deterministic=True, force_col_wise=True)
 
 
 def load(ds):

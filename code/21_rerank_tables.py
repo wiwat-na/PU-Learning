@@ -122,7 +122,9 @@ open(f"{P}/densalt.tex", "w").write("\n".join(A))
 
 if rt is not None:
     W = [r"\begin{table}[!t]", r"\centering", r"\caption{Runtime and peak memory (resident set size) of the density methods on the "
-         r"HI-Small training embedding (2-D PCA of candidate accounts), each run in a separate process on the same 4-core CPU.}",
+         r"HI-Small training embedding (2-D PCA of candidate accounts, computed beforehand and not timed). Each method fits and labels the "
+         r"same random sample of accounts (kNN: distance to the 50th neighbour), in a separate process on the same 4-core Intel Xeon (2.1 GHz); "
+         r"peak memory is the process high-water mark (VmHWM), including the Python interpreter and libraries.}",
          r"\label{tab:runtime}", r"\footnotesize", r"\begin{tabular}{lrrr}", r"\toprule", r"Method & Accounts & Time (s) & Peak RSS (MB) \\", r"\midrule"]
     for _, r in rt.iterrows():
         if "seconds" in r and pd.notna(r.get("seconds")):

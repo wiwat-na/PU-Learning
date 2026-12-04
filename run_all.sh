@@ -106,3 +106,12 @@ MULE_VERSION=_v2 python code/15_paper_tables.py
 python code/18_revision_tables.py
 python code/21_rerank_tables.py
 python code/19_supplementary.py
+
+## 7. Revision 3: the same grids, also scored on a fixed candidate set (eval == "fixed" in the CSVs)
+##    The v2 grids above give the numbers of the main tables; these re-runs add the fixed set and its counts.
+##    Set MULE_DETERMINISTIC=1 for bit-identical re-runs (see REPRODUCIBILITY.md); the paper used the default.
+MULE_D=./data MULE_TP=results/tuned_params_hi_v2.json MULE_OUT=_v3 python code/08_main_grid.py full 5 tuned
+MULE_D=./data_li MULE_R=./results_li MULE_TAG=li MULE_TP=results_li/tuned_params_li_v2.json MULE_OUT=_v3 python code/08_main_grid.py full 5 tuned
+MULE_TP=results/tuned_params_paysim_v2.json MULE_OUT=_v3 python code/11_paysim_grid.py nobal 3 tuned
+MULE_VERSION=_v3 python code/22_fixed_set_table.py
+python code/19_supplementary.py

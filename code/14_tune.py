@@ -30,6 +30,9 @@ MIN_VAL_POS = 10          # fewer validation PU positives than this -> fall back
 DEFAULT = dict(num_leaves=63, rounds=200)
 BASE = dict(objective="binary", learning_rate=0.1, min_child_samples=5, feature_fraction=0.8,
             bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
+# MULE_DETERMINISTIC=1: bit-identical re-runs (LightGBM deterministic mode); default off = settings used for the paper
+if os.environ.get("MULE_DETERMINISTIC") == "1":
+    BASE.update(deterministic=True, force_col_wise=True)
 SUF = os.environ.get("MULE_OUT", "")          # output suffix, so re-runs do not overwrite the tuned parameters
 GRID = [dict(num_leaves=nl, rounds=r) for nl in (15, 63, 255) for r in (100, 300)]
 K, NEG_SUB = 3, 100_000
