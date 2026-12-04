@@ -38,7 +38,7 @@ def holm(p):
 
 def grid_table(df, order, ref_name, label, caption):
     df = df[df["eval"] == "all"]
-    pu = df[~df.model.str.contains("Oracle|Supervised")]
+    pu = df[~df.model.str.contains("Oracle|Supervised") & df.model.isin(order)]
     ref = df[df.model.str.contains("Oracle|Supervised")].auprc
     g = pu.groupby(["delay_days", "c", "model"]).auprc.agg(["mean", "std"]).reset_index()
     nseed = pu.groupby(["delay_days", "c", "model"]).size().max()
@@ -65,13 +65,16 @@ def grid_table(df, order, ref_name, label, caption):
     ranks = pd.Series(np.mean([rankdata(-r) for r in M.values], 0), index=order)
     k, n = len(order), len(M)
     cd = Q05[k] * np.sqrt(k * (k + 1) / (6 * n))
-    W = pu.pivot_table(index=["delay_days", "c", "seed"], columns="model", values="auprc")
+    # experimental unit = scenario (seed-averaged AUPRC); seeds are repeated draws within a scenario, not independent datasets
     rows = []
+    brng = np.random.default_rng(0)
     for m in order:
         if m == ref_name:
             continue
-        d = (W[m] - W[ref_name]).dropna()
-        rows.append(dict(m=m, diff=d.mean(), w=int((d > 0).sum()), l=int((d < 0).sum()), p=wilcoxon(d).pvalue))
+        d = (M[m] - M[ref_name]).dropna().values
+        boot = d[brng.integers(0, len(d), (10000, len(d)))].mean(1)
+        rows.append(dict(m=m, diff=d.mean(), lo=np.quantile(boot, .025), hi=np.quantile(boot, .975),
+                         w=int((d > 0).sum()), l=int((d < 0).sum()), p=wilcoxon(d).pvalue))
     wt = pd.DataFrame(rows); wt["ph"] = holm(wt.p.values)
     return "\n".join(lines), dict(chi2=stat, p=p, ranks=ranks, cd=cd, wil=wt, n=n, k=k)
 
@@ -79,10 +82,11 @@ def grid_table(df, order, ref_name, label, caption):
 def stats_table(results, label):
     lines = [r"\begin{table}[!t]", r"\centering",
              r"\caption{Significance tests. Friedman test over the 12 scenarios (seed-averaged AUPRC), average rank "
-             r"(1 = best) with the Nemenyi critical difference (CD, $\alpha=0.05$), and paired Wilcoxon signed-rank tests "
-             r"against the reference method over all scenario$\times$seed pairs (Holm-corrected $p$).}",
+             r"(1 = best) with the Nemenyi critical difference (CD, $\alpha=0.05$), and paired comparisons against the reference "
+             r"method with the scenario as the unit: mean paired AUPRC difference with a 95\% bootstrap confidence interval over scenarios, "
+             r"scenarios won/lost, and Wilcoxon signed-rank test over the scenario means (Holm-corrected $p$).}",
              r"\label{" + label + "}", r"\footnotesize", r"\setlength{\tabcolsep}{3pt}",
-             r"\begin{tabular}{lcccc}", r"\toprule", r"Method & Avg. rank & $\Delta$AUPRC & W/L & $p_{\mathrm{Holm}}$ \\"]
+             r"\begin{tabular}{lcccc}", r"\toprule", r"Method & Avg. rank & $\Delta$AUPRC [95\% CI] & W/L & $p_{\mathrm{Holm}}$ \\"]
     for name, (st, ref_name) in results.items():
         lines += [r"\midrule", r"\multicolumn{5}{l}{\textit{" + name + f"}}: Friedman $\\chi^2$={st['chi2']:.1f}, $p$={st['p']:.1e}, CD={st['cd']:.2f}" + r"} \\"]
         for m, rk in st["ranks"].sort_values().items():
@@ -90,20 +94,38 @@ def stats_table(results, label):
                 lines.append(f"{SHORT[m]} (ref.) & {rk:.2f} & -- & -- & -- \\\\")
             else:
                 r = st["wil"].set_index("m").loc[m]
-                lines.append(f"{SHORT[m]} & {rk:.2f} & {r['diff']:+.4f} & {int(r['w'])}/{int(r['l'])} & {r['ph']:.3g} \\\\")
+                lines.append(f"{SHORT[m]} & {rk:.2f} & {r['diff']:+.3f} [{r['lo']:+.3f}, {r['hi']:+.3f}] & {int(r['w'])}/{int(r['l'])} & {r['ph']:.3g} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines)
 
 
 meta = {}
-hi_f, hi_t = pick("main_grid_full")
-ps_f, ps_t = pick("paysim_grid_nobal")
+V = os.environ.get("MULE_VERSION", "_v2")       # protocol version: "_v2" = non-overlapping tuning split (revision 2)
+
+
+def pick_v(base, root=R, need=60):
+    f = f"{root}/{base}_tuned{V}.csv"
+    if V and os.path.exists(f):
+        d = pd.read_csv(f)
+        if len(d[d.model == "Random-RN"][["delay_days", "c", "seed"]].drop_duplicates()) >= need:
+            return f, True
+    return None, False
+
+
+hi_f, hi_t = pick_v("main_grid_full")
+if hi_f is None:
+    hi_f, hi_t = pick("main_grid_full")
+ps_f, ps_t = pick_v("paysim_grid_nobal", need=36)
+if ps_f is None:
+    ps_f, ps_t = pick("paysim_grid_nobal")
 meta.update(hi_tuned=hi_t, paysim_tuned=ps_t)
 hi = pd.read_csv(hi_f); ps = pd.read_csv(ps_f)
 RL = R + "_li"                                       # LI-Small results (same protocol, tuned)
 li = None
-if os.path.exists(f"{RL}/main_grid_full_tuned.csv"):
-    _l = pd.read_csv(f"{RL}/main_grid_full_tuned.csv")
+_lf = pick_v("main_grid_full", root=RL)[0] or f"{RL}/main_grid_full_tuned.csv"
+meta.update(files=dict(hi=hi_f, ps=ps_f, li=_lf))
+if os.path.exists(_lf):
+    _l = pd.read_csv(_lf)
     if len(_l[_l.model == "Random-RN"][["delay_days", "c", "seed"]].drop_duplicates()) >= 60:
         li = _l
 meta.update(li_done=li is not None)
@@ -114,7 +136,7 @@ tabs, st = {}, {}
 tabs["hi"], st["hi"] = grid_table(hi, ORDER, "BaggingPU", "tab:hi", "HI-Small, test-window AUPRC of PU methods on 2-hop graph features (LightGBM).")
 tabs["ps"], st["ps"] = grid_table(ps, ORDER, "BaggingPU", "tab:paysim", "PaySim without balance features, test-window AUPRC.")
 tabs["nofmt"], st["nofmt"] = grid_table(nofmt, ORDER, "BaggingPU", "tab:nofmt", "Ablation: HI-Small without the payment-format features.")
-tabs["gnn"], st["gnn"] = grid_table(gnn, GORDER, "GNN-Naive", "tab:gnn", "HI-Small, neural graph baselines (SIGN-MLP backbone; $^\\dagger$ simplified re-implementations).")
+tabs["gnn"], st["gnn"] = grid_table(gnn, GORDER, "GNN-Naive", "tab:gnn", "HI-Small, neural graph baselines (SIGN-MLP backbone, default settings, not tuned; $^\\dagger$ simplified re-implementations).")
 if li is not None:
     tabs["li"], st["li"] = grid_table(li, ORDER, "BaggingPU", "tab:li", "LI-Small (low illicit ratio), test-window AUPRC of PU methods on 2-hop graph features (LightGBM, tuned).")
 for k, v in tabs.items():
@@ -126,22 +148,28 @@ open(f"{P}/tables/stats.tex", "w").write(stats_table({**_sd, "PaySim (no balance
                                                        "HI-Small, no payment format": (st["nofmt"], "BaggingPU"),
                                                        "HI-Small, neural": (st["gnn"], "GNN-Naive")}, "tab:stats"))
 
-# prior table
+# prior table: split by delay (0 = SCAR control) and by c, to separate the effect of delay from that of rarity / few labels
 pr = []
 for name, df in (("HI-Small", hi), ("LI-Small", li), ("PaySim", ps)):
     if df is None:
         continue
-    d = df.drop_duplicates(["delay_days", "c", "seed"]).dropna(subset=["pi_EN"])
-    d = d[d.c < 1]
+    d = df.dropna(subset=["pi_EN"]).drop_duplicates(["delay_days", "c", "seed"])
     for est in ("pi_EN", "pi_BBE"):
-        r = (d[est] / d.pi_true)
-        pr.append(dict(ds=name, est=est[3:], med=r.median(), q1=r.quantile(.25), q3=r.quantile(.75), sat=(d[est] >= 0.999).mean()))
+        row = dict(ds=name, est=est[3:])
+        for k, m in (("full0", (d.c == 1) & (d.delay_days == 0)), ("fullD", (d.c == 1) & (d.delay_days > 0)),
+                     ("part0", (d.c < 1) & (d.delay_days == 0)), ("partD", (d.c < 1) & (d.delay_days > 0))):
+            row[k] = (d[m][est] / d[m].pi_true).median()
+        row["sat"] = (d[d.c < 1][est] >= 0.999).mean()
+        pr.append(row)
 pr = pd.DataFrame(pr)
-L = [r"\begin{table}[!t]", r"\centering", r"\caption{Class-prior estimates relative to the truth ($\hat\pi/\pi$; 1 = exact) "
-     r"over all scenarios with $c<100\%$. ``Sat.'' = share of runs where the estimate saturated at 1.}", r"\label{tab:prior}",
-     r"\footnotesize", r"\begin{tabular}{llccc}", r"\toprule", r"Dataset & Estimator & Median & IQR & Sat. \\", r"\midrule"]
+L = [r"\begin{table}[!t]", r"\centering", r"\caption{Median class-prior estimate relative to the truth ($\hat\pi/\pi$; 1 = exact), "
+     r"separately without delay (SCAR control, $\bar d=0$) and with delay ($\bar d\in\{1,2\}$ days), for complete ($c=100\%$) and "
+     r"incomplete ($c<100\%$) labels. ``Sat.'' = share of runs with $c<100\%$ in which the estimate saturated at 1.}", r"\label{tab:prior}",
+     r"\footnotesize", r"\setlength{\tabcolsep}{3pt}", r"\begin{tabular}{llccccc}", r"\toprule",
+     r" & & \multicolumn{2}{c}{$c=100\%$} & \multicolumn{2}{c}{$c<100\%$} & \\", r"\cmidrule(lr){3-4}\cmidrule(lr){5-6}",
+     r"Dataset & Est. & no delay & delay & no delay & delay & Sat. \\", r"\midrule"]
 for _, r in pr.iterrows():
-    L.append(f"{r.ds} & {r.est} & {r.med:.1f} & {r.q1:.1f}--{r.q3:.1f} & {r.sat:.0%} \\\\".replace("%", "\\%"))
+    L.append(f"{r.ds} & {r.est} & {r.full0:.1f} & {r.fullD:.1f} & {r.part0:.1f} & {r.partD:.1f} & {r.sat:.0%} \\\\".replace("%", "\\%"))
 L += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
 open(f"{P}/tables/prior.tex", "w").write("\n".join(L))
 
@@ -168,8 +196,11 @@ F = [r"\begin{table}[!t]", r"\centering", r"\caption{Inverted FLOPTICS as a labe
      r"dense clusters (core) and mule rate inside the core versus in the noise region.}", r"\label{tab:filter}", r"\footnotesize",
      r"\setlength{\tabcolsep}{1.6pt}", r"\begin{tabular}{lcccccc}", r"\toprule",
      r" & \multicolumn{3}{c}{Train window} & \multicolumn{3}{c}{Test window} \\", r"Dataset & Core & Rate core & Rate noise & Core & Rate core & Rate noise \\", r"\midrule"]
-for name, f in (("HI-Small", "invfloptics_filter_full.json"), ("HI-Small, no fmt.", "invfloptics_filter_nofmt.json"),
-                ("LI-Small", "../results_li/invfloptics_filter_full.json"), ("PaySim, no bal.", "paysim_invfloptics_filter_nobal.json")):
+def _vj(f):
+    g = f.replace(".json", f"{V}.json")
+    return g if os.path.exists(f"{R}/{g}") else f
+for name, f in (("HI-Small", _vj("invfloptics_filter_full.json")), ("HI-Small, no fmt.", "invfloptics_filter_nofmt.json"),
+                ("LI-Small", _vj("../results_li/invfloptics_filter_full.json")), ("PaySim, no bal.", _vj("paysim_invfloptics_filter_nobal.json"))):
     if not os.path.exists(f"{R}/{f}"):
         continue
     j = json.load(open(f"{R}/{f}"))

@@ -17,16 +17,20 @@ usage: python 14_tune.py [hi|paysim]
 import sys, warnings, itertools, json, time, os
 warnings.filterwarnings("ignore")
 import numpy as np, pandas as pd, lightgbm as lgb
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import roc_auc_score, average_precision_score
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import QuantileTransformer
-sys.path.insert(0, "./code")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from floptics import FLOPTICS
 
 DS = sys.argv[1] if len(sys.argv) > 1 else "hi"
-R = "./results" + ("_li" if DS == "li" else "")
+R = os.environ.get("MULE_R") or "./results" + ("_li" if DS == "li" else "")
+TSEEDS = [int(x) for x in os.environ.get("MULE_TSEEDS", "100,101").split(",")]     # tuning seeds (disjoint from test seeds 0-4)
+MIN_VAL_POS = 10          # fewer validation PU positives than this -> fall back to the pre-specified default config
+DEFAULT = dict(num_leaves=63, rounds=200)
 BASE = dict(objective="binary", learning_rate=0.1, min_child_samples=5, feature_fraction=0.8,
             bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
+SUF = os.environ.get("MULE_OUT", "")          # output suffix, so re-runs do not overwrite the tuned parameters
 GRID = [dict(num_leaves=nl, rounds=r) for nl in (15, 63, 255) for r in (100, 300)]
 K, NEG_SUB = 3, 100_000
 
@@ -41,9 +45,11 @@ if DS in ("hi", "li"):
     Cva = np.flatnonzero(np.asarray(sps.load_npz(f"{D}/adj_val.npz").sum(1)).ravel() > 0)
     key_tr, key_va = tr.acct_idx.values, va.acct_idx.values
     first_all = pd.Series(acc.first_launder_t.values)            # indexed by account key
-    T_TR, T_VA, DUNIT = 5 * 1440, 7 * 1440, 1440
+    T_TR = int(float(os.environ.get("MULE_TEND_DAYS", 5)) * 1440)   # end of train window
+    T_VA = int(float(os.environ.get("MULE_TVA_DAYS", 7)) * 1440)    # end of validation window
+    DUNIT = 1440
     pca = PCA(2, random_state=0).fit(Xtr[C[::10]])
-    for MP in ((20000, 10000, 5000, 2000, 1000, 500) if DS == "li" else (5000,)):
+    for MP in (20000, 10000, 5000, 2000, 1000, 500):              # same label-free rule as the grids
         fl = FLOPTICS(bin_size=100, min_pts=MP, eps=1.0, weighted=True).fit(pca.transform(Xtr[C]))
         if (fl.labels_ >= 0).mean() >= 0.2:
             break
@@ -85,9 +91,16 @@ def bag(lab, NEG, rng, seed, hp):
     return sc
 
 
-rows = []
+rows, DONE = [], set()
+OUTCSV = f"{R}/tuning_{DS}{SUF}.csv"
+if "resume" in sys.argv and os.path.exists(OUTCSV):     # continue an interrupted tuning run
+    rows = pd.read_csv(OUTCSV).to_dict("records")
+    DONE = {(r["c"], r["seed"]) for r in rows}
+    print("resume:", sorted(DONE), flush=True)
 t0 = time.time()
-for c, seed in itertools.product([1.0, 0.10, 0.01], [100, 101]):
+for c, seed in itertools.product([1.0, 0.10, 0.01], TSEEDS):
+    if (c, seed) in DONE:
+        continue
     rng = np.random.default_rng(seed * 7 + int(100 * c))
     dl = rng.exponential(DUNIT, nkey); u = rng.random(nkey)
     def labelled(keys, ywin, T):
@@ -101,6 +114,9 @@ for c, seed in itertools.product([1.0, 0.10, 0.01], [100, 101]):
     sva = labelled(key_va, yva, T_VA)[Cva]
     keep = ~np.isin(key_va[Cva], key_tr[lab])
     yv = sva[keep].astype(int)
+    if yv.sum() == 0:
+        print(f"c={c} seed={seed}: no validation PU positives, skipped", flush=True)
+        continue
     for hp in GRID:
         rs = np.random.default_rng(seed)
         res = {}
@@ -118,18 +134,31 @@ for c, seed in itertools.product([1.0, 0.10, 0.01], [100, 101]):
         res["Spy2step"] = bag(lab, RN, rs, seed, hp)
         res["InvFL-hard"] = bag(lab, U[~core[U]], rs, seed, hp)
         for m, sc in res.items():
-            rows.append(dict(method=m, c=c, seed=seed, **hp, n_val_pos=int(yv.sum()), pu_auroc=roc_auc_score(yv, sc[keep])))
+            yt = yva[Cva][keep]    # true labels of the validation window (only for checking PU-AUROC, never for selection)
+            rows.append(dict(method=m, c=c, seed=seed, **hp, n_val_pos=int(yv.sum()), pu_auroc=roc_auc_score(yv, sc[keep]),
+                             true_auroc=roc_auc_score(yt, sc[keep]), true_auprc=average_precision_score(yt, sc[keep])))
         print(f"c={c} seed={seed} {hp} " + " ".join(f"{m}={rows[-4 + j]['pu_auroc']:.4f}" for j, m in enumerate(res)),
               f"t={time.time() - t0:.0f}s", flush=True)
-    pd.DataFrame(rows).to_csv(f"{R}/tuning_{DS}.csv", index=False)
+    pd.DataFrame(rows).to_csv(OUTCSV, index=False)
 
 df = pd.DataFrame(rows)
-best = {}
-for (m, c), g in df.groupby(["method", "c"]):
-    a = g.groupby(["num_leaves", "rounds"]).pu_auroc.mean().idxmax()
-    best.setdefault(m, {})[str(c)] = dict(num_leaves=int(a[0]), rounds=int(a[1]))
-for m in best:
+best, meta = {}, {}
+for m in ("Naive", "BaggingPU", "Spy2step", "InvFL-hard"):
+    for c in (1.0, 0.1, 0.01):
+        g = df[(df.method == m) & (df.c == c)] if len(df) else df
+        if len(g) == 0 or g.n_val_pos.mean() < MIN_VAL_POS:
+            best.setdefault(m, {})[str(c)] = dict(DEFAULT)
+            meta[f"{m}|{c}"] = "fallback (too few validation PU positives)"
+        else:
+            a = g.groupby(["num_leaves", "rounds"]).pu_auroc.mean().idxmax()
+            best.setdefault(m, {})[str(c)] = dict(num_leaves=int(a[0]), rounds=int(a[1]))
+            meta[f"{m}|{c}"] = f"selected, mean val PU positives {g.n_val_pos.mean():.0f}"
+for m in list(best):
     best[m]["0.05"] = best[m]["0.1"]
 best["Random-RN"] = best["BaggingPU"]
-json.dump(best, open(f"{R}/tuned_params_{DS}.json", "w"), indent=1)
+best["_meta"] = meta
+if DS in ("hi", "li"):
+    assert 0 < T_TR < T_VA, "tuning-train window must end before the validation window"
+    best["_windows"] = dict(tune_train_end_days=T_TR / 1440, tune_val_end_days=T_VA / 1440)
+json.dump(best, open(f"{R}/tuned_params_{DS}{SUF}.json", "w"), indent=1)
 print(json.dumps(best, indent=1))

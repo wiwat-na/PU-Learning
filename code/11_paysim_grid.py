@@ -1,18 +1,22 @@
 """PaySim grid: same PU methods / scenarios as 08_main_grid.py (delay in hours: 0/24/48 = 0/1/2 days).
 usage: python 11_paysim_grid.py [bal|nobal] [n_seeds] [tuned]"""
-import sys, time, itertools, warnings, json
+import sys, os, time, itertools, warnings, json
 warnings.filterwarnings("ignore")
 import numpy as np, pandas as pd, lightgbm as lgb
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import QuantileTransformer
-sys.path.insert(0, "./code")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from floptics import FLOPTICS
+from delays import draw_delay
 
 VAR = sys.argv[1] if len(sys.argv) > 1 else "bal"
 NSEED = int(sys.argv[2]) if len(sys.argv) > 2 else 5
 TUNED = len(sys.argv) > 3 and sys.argv[3] == "tuned"
-TP = json.load(open("./results/tuned_params_paysim.json")) if TUNED else {}
+TP = json.load(open(os.environ.get("MULE_TP") or "./results/tuned_params_paysim.json")) if TUNED else {}
+SUF = os.environ.get("MULE_OUT", "")
+DENS = os.environ.get("MULE_DENSITY", "1") == "1"
+BUDGETS = (0.001, 0.005, 0.01, 0.05)
 
 
 def hp(method, c):
@@ -30,6 +34,7 @@ P = dict(objective="binary", learning_rate=0.1, num_leaves=63, min_child_samples
          bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
 K, NEG_SUB = 3, 100_000
 fft = tr.first_fraud_t.values
+ACT = (tr.in_cnt.fillna(0).values + tr.out_cnt.fillna(0).values).astype(float)   # for the feature-dependent delay
 te_seen = te.acct.isin(tr.acct).values
 
 
@@ -49,7 +54,21 @@ def evaluate(score, excl_accts):
         o = np.argsort(-ss); k1 = max(1, int(0.01 * len(yy))); kp = int(yy.sum())
         out[name] = dict(auprc=average_precision_score(yy, ss), auroc=roc_auc_score(yy, ss),
                          recall_at_1pct=yy[o[:k1]].sum() / kp, prec_at_k=yy[o[:kp]].mean(), n_pos=kp)
+        for b in BUDGETS:
+            kb = max(1, int(round(b * len(yy)))); tp = int(yy[o[:kb]].sum())
+            out[name].update({f"p_at_{b * 100:g}pct": tp / kb, f"r_at_{b * 100:g}pct": tp / max(1, kp), f"tp_at_{b * 100:g}pct": tp})
     return out
+
+
+def rerank(score, mask, excl):
+    keep = ~te.acct.isin(excl).values
+    res, base = evaluate(np.where(mask, score - 10.0, score), excl), evaluate(score, excl)
+    return res, dict(demoted_frac=float(mask[keep].mean()), demoted_mules=int(yte[keep][mask[keep]].sum()),
+                     lost_tp_at_1pct=int(base["all"]["tp_at_1pct"] - res["all"]["tp_at_1pct"]))
+
+
+def rankpct(x):
+    return (np.argsort(np.argsort(x)) + 1) / len(x)
 
 
 def bag(lab, NEG, rng, seed, h=None):
@@ -91,11 +110,24 @@ filt = dict(min_pts=MP, n_clusters=int(fl.bin_label_.max() + 1), train_core_frac
             test_core_frac=float((lab_te >= 0).mean()), test_posrate_core=float(yte[lab_te >= 0].mean()),
             test_posrate_noise=float(yte[lab_te < 0].mean()), test_posrate_all=float(yte.mean()),
             test_pos_share_in_noise=float(yte[lab_te < 0].sum() / yte.sum()))
-if not TUNED:
-    json.dump(filt, open(f"{R}/paysim_invfloptics_filter_{VAR}.json", "w"), indent=1)
+filt["min_pts"] = MP
+OTHER = {}
+if DENS:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from density_filters import fit_all
+    Qtr, Qte = qt.transform(np.nan_to_num(Xtr, nan=-1)), qt.transform(np.nan_to_num(Xte, nan=-1))
+    p10 = PCA(10, random_state=0).fit(Qtr)
+    OTHER = fit_all(Ztr, Zte, p10.transform(Qtr), p10.transform(Qte), float(core.mean()))
+    for nm, (trm, tem, sec) in OTHER.items():
+        filt.update({f"{nm}_time_s": sec, f"{nm}_train_core_frac": float(trm.mean()),
+                     f"{nm}_train_posrate_core": float(ytr[trm].mean()) if trm.any() else float("nan"),
+                     f"{nm}_train_posrate_noise": float(ytr[~trm].mean()), f"{nm}_test_core_frac": float(tem.mean()),
+                     f"{nm}_test_pos_share_in_core": float(yte[tem].sum() / yte.sum())})
+if not TUNED or SUF:
+    json.dump(filt, open(f"{R}/paysim_invfloptics_filter_{VAR}{SUF}.json", "w"), indent=1)
 print("FLOPTICS filter:", {k: round(v, 5) if isinstance(v, float) else v for k, v in filt.items()}, flush=True)
 
-rows, OUT = [], f"{R}/paysim_grid_{VAR}{'_tuned' if TUNED else ''}.csv"
+rows, OUT = [], f"{R}/paysim_grid_{VAR}{'_tuned' if TUNED else ''}{SUF}.csv"
 
 
 def log(model, info, res, extra=None):
@@ -110,9 +142,11 @@ pos0, neg0 = np.flatnonzero(ytr == 1), np.flatnonzero(ytr == 0)
 for seed in range(NSEED):
     log("OracleBag", dict(delay_days=0, c=1.0, seed=seed, n_labelled=len(pos0)),
         evaluate(bag(pos0, neg0, np.random.default_rng(seed), seed, hp("BaggingPU", 1.0)), tr.acct.values[pos0]))
-for delay, c, seed in itertools.product([0, 1, 2], [1.0, 0.10, 0.05, 0.01], range(NSEED)):
+DELAYS = [int(x) for x in os.environ.get("MULE_DELAYS", "0,1,2").split(",")]
+CS = [float(x) for x in os.environ.get("MULE_CS", "1.0,0.1,0.05,0.01").split(",")]
+for delay, c, seed in itertools.product(DELAYS, CS, range(NSEED)):
     rng = np.random.default_rng(1000 * seed + int(100 * c) + 7 * delay)
-    dl = rng.exponential(delay * 24, len(pos0)) if delay else np.zeros(len(pos0))
+    dl = draw_delay(rng, delay * 24, len(pos0), activity=ACT[pos0])
     disc = pos0[fft[pos0] + dl <= T_END]
     lab = disc[rng.random(len(disc)) < c] if c < 1 else disc
     if len(lab) < 5:
@@ -132,10 +166,20 @@ for delay, c, seed in itertools.product([0, 1, 2], [1.0, 0.10, 0.05, 0.01], rang
                 pi_BBE=float((nL + bbe(z[U], z[lab], nU, nL) * nU) / len(s)))
     Us = U if nU <= NEG_SUB else rng.choice(U, NEG_SUB, replace=False)
     i = np.concatenate([lab, Us])
-    log("Naive", info, evaluate(fit_predict(Xtr[i], s[i], Xte, seed, hp=hp("Naive", c)), excl))
+    sc_nv = fit_predict(Xtr[i], s[i], Xte, seed, hp=hp("Naive", c))
+    log("Naive", info, evaluate(sc_nv, excl))
     sc_bag = bag(lab, U, rng, seed, hp("BaggingPU", c))
     log("BaggingPU", info, evaluate(sc_bag, excl))
-    log("BaggingPU+InvFL-filter", info, evaluate(np.where(lab_te >= 0, sc_bag - 10.0, sc_bag), excl))
+    core_te = lab_te >= 0
+    log("BaggingPU+InvFL-filter", info, *rerank(sc_bag, core_te, excl))
+    log("Naive+InvFL-filter", info, *rerank(sc_nv, core_te, excl))
+    for lam in (0.1, 0.3):
+        log(f"BaggingPU+InvFL-soft{lam}", info, evaluate(rankpct(sc_bag) - lam * core_te, excl))
+    rr = np.random.default_rng(10_000 + seed * 100 + int(100 * c) + 7 * delay)
+    rnd = np.zeros(len(core_te), bool); rnd[rr.choice(len(core_te), int(core_te.sum()), replace=False)] = True
+    log("BaggingPU+Random-demotion", info, *rerank(sc_bag, rnd, excl))
+    for nm, (_, tem, _) in OTHER.items():
+        log(f"BaggingPU+{nm}-filter", info, *rerank(sc_bag, tem, excl))
     spies = rng.choice(lab, max(1, int(0.15 * nL)), replace=False); Lr = np.setdiff1d(lab, spies)
     i = np.concatenate([Lr, spies, Us]); yy = np.r_[np.ones(len(Lr)), np.zeros(len(spies) + len(Us))]
     m_sc = fit_predict(Xtr[i], yy, Xtr[np.concatenate([spies, U])], seed, hp=hp("Spy2step", c))

@@ -26,7 +26,7 @@ usage: python 08_main_grid.py [full|nofmt] [n_seeds] [tuned]
 import os
 import sys, time, itertools, warnings, json
 warnings.filterwarnings("ignore")
-sys.path.insert(0, "./code")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *
 from floptics import FLOPTICS
 import scipy.sparse as sps
@@ -35,12 +35,18 @@ from sklearn.decomposition import PCA
 VAR = sys.argv[1] if len(sys.argv) > 1 else "full"
 NSEED = int(sys.argv[2]) if len(sys.argv) > 2 else 5
 TUNED = len(sys.argv) > 3 and sys.argv[3] == "tuned"     # use per-method params chosen on the val window (14_tune.py)
-TP = json.load(open(f"{R}/tuned_params_{TAG or 'hi'}.json")) if TUNED else {}
+TP = json.load(open(os.environ.get("MULE_TP") or f"{R}/tuned_params_{TAG or 'hi'}.json")) if TUNED else {}
+if TUNED and "_windows" in TP:   # protocol check: hyper-parameters must be selected before the test window starts
+    assert TP["_windows"]["tune_val_end_days"] * 1440 <= T_TRAIN_END, "tuning validation window overlaps the test window"
+SUF = os.environ.get("MULE_OUT", "")
+DENS = os.environ.get("MULE_DENSITY", "1") == "1"        # also fit the alternative density filters (E5)
 
 
 def hp(method, c):
     return TP.get(method, {}).get(str(c)) if TUNED else None
-SCEN = list(itertools.product([0, 1, 2], [1.0, 0.10, 0.05, 0.01], range(NSEED)))
+DELAYS = [int(x) for x in os.environ.get("MULE_DELAYS", "0,1,2").split(",")]          # optional subset of the grid
+CS = [float(x) for x in os.environ.get("MULE_CS", "1.0,0.1,0.05,0.01").split(",")]
+SCEN = list(itertools.product(DELAYS, CS, range(NSEED)))
 K = 3
 NEG_SUB = 100_000
 
@@ -62,7 +68,7 @@ true_pi = ytr.mean()
 t0 = time.time()
 pca = PCA(2, random_state=0).fit(Str[C[::10]])
 Zc = pca.transform(Str[C])
-for MP in ((20000, 10000, 5000, 2000, 1000, 500) if TAG else (5000,)):   # label-free rule: largest MinPts with core >= 20%
+for MP in ((20000, 10000, 5000, 2000, 1000, 500) if (TAG or SUF) else (5000,)):   # label-free rule: largest MinPts with core >= 20%
     fl = FLOPTICS(bin_size=100, min_pts=MP, eps=1.0, weighted=True).fit(Zc)
     if (fl.labels_ >= 0).mean() >= 0.2:
         break
@@ -83,8 +89,22 @@ filt = dict(fl_time_s=time.time() - t0, n_clusters=int(fl.bin_label_.max() + 1),
             test_posrate_noise=float(yte[cand_te][lab_te[cand_te] < 0].mean()),
             test_posrate_all=float(yte[cand_te].mean()),
             test_pos_share_in_noise=float(yte[cand_te][lab_te[cand_te] < 0].sum() / yte[cand_te].sum()))
-if not TUNED:
-    json.dump(filt, open(f"{R}/invfloptics_filter_{VAR}.json", "w"), indent=1)
+filt["min_pts"] = MP
+# ---- alternative label-free density filters with the same training coverage (E5)
+OTHER = {}
+if DENS:
+    from density_filters import fit_all
+    pca10 = PCA(10, random_state=0).fit(Str[C[::10]])
+    OTHER = fit_all(Zc, Zte, pca10.transform(Str[C]), pca10.transform(Ste), float(core_c.mean()))
+    for nm, (trm, tem, sec) in OTHER.items():
+        filt[f"{nm}_time_s"] = sec
+        filt[f"{nm}_train_core_frac"] = float(trm.mean())
+        filt[f"{nm}_train_posrate_core"] = float(ytr[C][trm].mean()) if trm.any() else float("nan")
+        filt[f"{nm}_train_posrate_noise"] = float(ytr[C][~trm].mean())
+        filt[f"{nm}_test_core_frac"] = float(tem[cand_te].mean())
+        filt[f"{nm}_test_pos_share_in_core"] = float(yte[cand_te][tem[cand_te]].sum() / yte[cand_te].sum())
+if not TUNED or SUF:
+    json.dump(filt, open(f"{R}/invfloptics_filter_{VAR}{SUF}.json", "w"), indent=1)
 np.save(f"{R}/invfloptics_reachability_{VAR}.npy", np.c_[fl.reachability_[fl.ordering_], fl.bin_label_[fl.ordering_]])
 print("FLOPTICS filter:", {k: round(v, 5) if isinstance(v, float) else v for k, v in filt.items()}, flush=True)
 
@@ -111,7 +131,35 @@ def bbe(kU, kL, nU, nL, delta=0.1):
 
 
 rows = []
-OUT = f"{R}/main_grid_{VAR}{'_tuned' if TUNED else ''}.csv"
+OUT = f"{R}/main_grid_{VAR}{'_tuned' if TUNED else ''}{SUF}.csv"
+
+
+def rerank(score, mask, excl):
+    """Hard demotion of the accounts in mask below all others; also report how many test mules are demoted and
+    how many true positives in the top 1% are lost relative to the unfiltered ranking."""
+    keep = ~np.isin(te.acct_idx.values, excl)
+    res = evaluate(np.where(mask, score - 10.0, score), excl)
+    base = evaluate(score, excl)
+    extra = dict(demoted_frac=float(mask[keep].mean()), demoted_mules=int(yte[keep][mask[keep]].sum()),
+                 lost_tp_at_1pct=int(base["all"]["tp_at_1pct"] - res["all"]["tp_at_1pct"]))
+    return res, extra
+
+
+def rankpct(x):
+    return (np.argsort(np.argsort(x)) + 1) / len(x)
+
+
+def rerankers(info, sc_bag, sc_nv, excl, seed):
+    """E4/E5 re-rankers. They use their own RNG so the PU methods' random draws are unchanged."""
+    core_te = lab_te >= 0
+    log("Naive+InvFL-filter", info, *rerank(sc_nv, core_te, excl))
+    for lam in (0.1, 0.3):            # soft demotion on the rank scale; penalties fixed in advance, never tuned on test labels
+        log(f"BaggingPU+InvFL-soft{lam}", info, evaluate(rankpct(sc_bag) - lam * core_te, excl))
+    rr = np.random.default_rng(10_000 + seed * 100 + int(100 * info["c"]) + 7 * info["delay_days"])
+    rnd = np.zeros(len(core_te), bool); rnd[rr.choice(len(core_te), int(core_te.sum()), replace=False)] = True
+    log("BaggingPU+Random-demotion", info, *rerank(sc_bag, rnd, excl))
+    for nm, (_, tem, _) in OTHER.items():
+        log(f"BaggingPU+{nm}-filter", info, *rerank(sc_bag, tem, excl))
 
 
 def log(model, info, res, extra=None):
@@ -163,10 +211,12 @@ for delay, c, seed in SCEN:
     # Naive
     Us = sample(U, rng, NEG_SUB)
     i = np.concatenate([lab, Us])
-    log("Naive", info, evaluate(fit_predict(Str[i], s[i], Ste, seed, hp=hp("Naive", c)), excl))
+    sc_nv = fit_predict(Str[i], s[i], Ste, seed, hp=hp("Naive", c))
+    log("Naive", info, evaluate(sc_nv, excl))
     sc_bag = bag(lab, U, rng, seed, hp("BaggingPU", c))
     log("BaggingPU", info, evaluate(sc_bag, excl))
-    log("BaggingPU+InvFL-filter", info, evaluate(np.where(lab_te >= 0, sc_bag - 10.0, sc_bag), excl))
+    log("BaggingPU+InvFL-filter", info, *rerank(sc_bag, lab_te >= 0, excl))
+    rerankers(info, sc_bag, sc_nv, excl, seed)
     # Spy
     spies = rng.choice(lab, max(1, int(0.15 * nL)), replace=False)
     Lr = np.setdiff1d(lab, spies)

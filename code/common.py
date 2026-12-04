@@ -3,12 +3,13 @@ Identical to 03_baselines.py so numbers are comparable."""
 import os
 import numpy as np, pandas as pd, lightgbm as lgb
 from sklearn.metrics import average_precision_score, roc_auc_score
+from delays import draw_delay
 
 D = os.environ.get("MULE_D", "./data")          # MULE_D/MULE_R switch dataset (e.g. LI-Small)
 R = os.environ.get("MULE_R", "./results")
 TAG = os.environ.get("MULE_TAG", "")                                     # "" = HI-Small, "li" = LI-Small
 DAY = 1440
-T_TRAIN_END = 5 * DAY
+T_TRAIN_END = int(float(os.environ.get("MULE_TEND_DAYS", 5)) * DAY)   # end of the training window
 P = dict(objective="binary", learning_rate=0.1, num_leaves=63, min_child_samples=5,
          feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1, verbose=-1, num_threads=4)
 ROUNDS = 200
@@ -21,13 +22,15 @@ FEATS = [c for c in tr.columns if c not in ("acct_idx", "y_window")]
 Xtr, Xte = tr[FEATS].values, te[FEATS].values
 ytr = tr.y_window.values
 flt = acc.first_launder_t.values
+ACT = (tr.in_cnt.values + tr.out_cnt.values).astype(float)          # activity, only used by the feature-dependent delay
+BUDGETS = (0.001, 0.005, 0.01, 0.05)                                  # alert budgets (share of scored accounts)
 
 
 def scenario(delay, c, seed):
     """Same RNG seeding as 03_baselines.py -> identical labelled sets."""
     rng = np.random.default_rng(1000 * seed + int(100 * c) + 7 * delay)
     pos = np.flatnonzero(ytr == 1)
-    dl = rng.exponential(delay * DAY, len(pos)) if delay > 0 else np.zeros(len(pos))
+    dl = draw_delay(rng, delay * DAY, len(pos), activity=ACT[pos])
     disc = pos[flt[tr.acct_idx.values[pos]] + dl <= T_TRAIN_END]
     lab = disc[rng.random(len(disc)) < c] if c < 1 else disc
     if len(lab) < 5:
@@ -52,6 +55,7 @@ def sample(idx, rng, k):
 
 def evaluate(score, exclude_idx):
     keep = ~np.isin(te.acct_idx.values, exclude_idx)
+    assert not np.isin(te.acct_idx.values[keep], exclude_idx).any(), "an account labeled in training is scored in the test set"
     y = te.y_window.values[keep]
     s = score[keep]
     new = (flt[te.acct_idx.values[keep]] >= T_TRAIN_END) | (y == 0)
@@ -62,7 +66,20 @@ def evaluate(score, exclude_idx):
         kp = int(yy.sum())
         order = np.argsort(-ss)
         out[name] = dict(auprc=average_precision_score(yy, ss), auroc=roc_auc_score(yy, ss),
-                         recall_at_1pct=yy[order[:k1]].sum() / kp, prec_at_k=yy[order[:kp]].mean(), n_pos=kp)
+                         recall_at_1pct=yy[order[:k1]].sum() / kp, prec_at_k=yy[order[:kp]].mean(), n_pos=kp,
+                         **budget_metrics(yy, order))
+    return out
+
+
+def budget_metrics(y, order):
+    """Precision@K, recall@K and false-negative rate at fixed alert budgets K (share of scored accounts)."""
+    out, kp = {}, max(1, int(y.sum()))
+    for b in BUDGETS:
+        k = max(1, int(round(b * len(y))))
+        tp = int(y[order[:k]].sum())
+        out[f"p_at_{b * 100:g}pct"] = tp / k
+        out[f"r_at_{b * 100:g}pct"] = tp / kp
+        out[f"tp_at_{b * 100:g}pct"] = tp
     return out
 
 
