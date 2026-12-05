@@ -13,7 +13,7 @@ SHORT = dict(zip(ORDER, ["Naive", "Spy", "BagPU", "Rand-RN", "FL-hard", "BagPU+F
 SETS = [("HI-Small (tuned on the non-overlapping split, 5 seeds)", f"{ROOT}/results/main_grid_full_tuned_v2.csv"),
         ("LI-Small (tuned on the non-overlapping split, 5 seeds)", f"{ROOT}/results_li/main_grid_full_tuned_v2.csv"),
         ("PaySim without balance features (tuned, 3 seeds)", f"{ROOT}/results/paysim_grid_nobal_tuned_v2.csv"),
-        ("HI-Small without payment-format features (default configuration, 3 seeds)", f"{ROOT}/results/main_grid_nofmt.csv")]
+        ("HI-Small without payment-format features (default configuration, 3 seeds)", f"{ROOT}/results/main_grid_nofmt_v4.csv")]
 for k in (1, 2, 3):
     SETS.append((f"HI-Small forward-chaining fold {k} (tuned inside the fold, 3 seeds)", f"{ROOT}/results_fc2/f{k}/main_grid_full_tuned_v2.csv"))
 for dist in ("uniform", "lognormal", "featdep"):

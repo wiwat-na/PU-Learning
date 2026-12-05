@@ -29,7 +29,7 @@ Run every step from the repository root:
 bash run_all.sh
 ```
 
-`run_all.sh` lists each step in order with a comment; steps can be run one at a time. All experiments run on CPU (sections 1-5 take about 12-15 hours section 6 about 17 hours and section 7 about 6 hours on a 4-core machine with 16 GB RAM). Intermediate files go to `data/`, results to `results/`, and the LaTeX tables and figures to `paper/tables/` and `paper/figs/`.
+`run_all.sh` lists each step in order with a comment; steps can be run one at a time. All experiments run on CPU (sections 1-5 take about 12-15 hours, section 6 about 17 hours, section 7 about 6 hours and section 8 about 1 hour on a 4-core machine with 16 GB RAM). Intermediate files go to `data/`, results to `results/`, and the LaTeX tables and figures to `paper/tables/` and `paper/figs/`.
 
 ### Revision checks
 `run_all.sh` section 5 reproduces the validity checks: `16_build_windows.py` builds features for arbitrary windows (forward-chaining folds and a non-overlapping tuning split, transforms fitted on the training window only), `delays.py` provides exponential, uniform and log-normal delays (`MULE_DELAY_DIST`), `17_scar_check.py` measures how far label delay moves labeling from SCAR, and `18_revision_tables.py` writes the corresponding LaTeX tables.
@@ -62,6 +62,7 @@ Section 7 re-runs the three main grids and also scores every method on a fixed c
 | `code/19_supplementary.py` | Supplementary tables (per-scenario AUPRC and recall@1%). |
 | `code/20_density_runtime.py`, `code/21_rerank_tables.py` | Runtime and peak memory of the density methods; tables for re-ranking, alert budgets and density filters. |
 | `code/22_fixed_set_table.py` | Operational versus fixed candidate set: AUPRC, rank agreement and set sizes (revision 3). |
+| `code/23_manifest.py` | Manifest of the result files behind the tables (rows, size, SHA-256), written to `results/MANIFEST.md`. |
 | `code/exploratory/` | Earlier exploratory experiments reported as negative findings (FLOPTICS on low-dimensional embeddings, first baselines). Not needed to reproduce the paper. |
 
 Environment variables `MULE_D`, `MULE_R`, `MULE_TAG`, `MULE_SRC` and `MULE_PAT` switch the scripts to another AMLworld graph (see the LI-Small section of `run_all.sh`).

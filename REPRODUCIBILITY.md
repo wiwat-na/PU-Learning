@@ -60,6 +60,7 @@ All commands are in `run_all.sh`, in order.
 | 1 to 5 | Data preparation, first grids and validity checks | 12 to 15 hours |
 | 6 | Protocol v2: all main tables of the paper | About 17 hours |
 | 7 | Fixed candidate set (revision 3) | About 6 hours |
+| 8 | Shortcut ablation re-run with the MinPts rule, tables, manifest (revision 4) | About 1 hour |
 
 Long runs were executed in chunks. `08_main_grid.py` and `14_tune.py` accept `resume`, which skips scenarios already written to the output CSV. Every scenario seeds its own RNG, so a resumed run draws the same labels and subsamples as an uninterrupted one (model scores can still differ slightly, see below).
 
@@ -70,8 +71,23 @@ Long runs were executed in chunks. `08_main_grid.py` and `14_tune.py` accept `re
    - `08_main_grid.py` asserts that the tuning validation window ends no later than the training cut-off.
    - `common.evaluate` asserts that no account labeled in training is scored in the test set.
    - All three assertions pass on every run reported in the paper. A negative test with a deliberately overlapping tuning window stopped with `AssertionError` as expected, and one HI-Small scenario re-run through the asserted scripts reproduced its stored AUPRC.
-2. **Fixed candidate set:** the fixed set has the same size, positives and prevalence in every scenario of a dataset, by construction. HI-Small has 370,698 candidates, of which 3,063 are mules (0.83%); PaySim has 168,624 candidates, of which 2,690 are positives (1.60%). The counts are in `supplementary/fixedset_counts.tex`. A first revision-3 run on AMLworld defined the set incorrectly (accounts that were never illicit are coded `-1` and were dropped), which the size check caught; the AMLworld grids were re-run with the corrected definition, and only the corrected files are used.
-3. **Re-run comparison:** the v2 grids were run a second time as part of section 7, and the scores on the operational set were compared run by run (next section).
+2. **Fixed candidate set:** the fixed set has the same size, positives and prevalence in every scenario of a dataset, by construction. HI-Small has 370,698 candidates, of which 3,063 are mules (0.83%); LI-Small 507,008 (0.53%); PaySim has 168,624 candidates, of which 2,690 are positives (1.60%). The counts are in `supplementary/fixedset_counts.tex`. A first revision-3 run on AMLworld defined the set incorrectly (accounts that were never illicit are coded `-1` and were dropped), which the size check caught; the AMLworld grids were re-run with the corrected definition, and only the corrected files are used.
+3. **MinPts rule:** the label-free rule (largest MinPts in {20000, 10000, 5000, 2000, 1000, 500} whose core holds at least 20% of training accounts) is applied in every experiment. The first version of the shortcut ablation kept MinPts = 5000 from the full feature set (core 16%); it was re-run with the rule (MinPts = 2000, core 46%) as `main_grid_nofmt_v4.csv`, which the paper uses.
+4. **One scenario per dataset reproduced:** see "Reproduction check" below.
+5. **Manifest:** `results/MANIFEST.md` (from `23_manifest.py`) lists every result file behind the tables with its number of rows, size and SHA-256.
+6. **Re-run comparison:** the v2 grids were run a second time as part of section 7 (the `_v3` files), and the scores on the operational set were compared run by run (next section).
+
+## Reproduction check
+
+One scenario per dataset (mean delay 1 day, seed 0, tuned hyper-parameters of protocol v2, c = 100% and c = 1%) was re-run from scratch with the released scripts (`MULE_DELAYS=1 MULE_CS=1.0,0.01 MULE_OUT=_repro`, one seed) and compared with the stored v2 results:
+
+| Dataset | c = 100% (11 methods) | c = 1% (10 methods) |
+|---|---|---|
+| HI-Small | All identical | Naive and Naive + FLOPTICS identical; bagging-based methods within 0.002 AUPRC |
+| LI-Small | All identical | Naive and Naive + FLOPTICS identical; bagging-based methods within 0.002 |
+| PaySim | All identical | Naive and Naive + FLOPTICS identical; bagging-based methods within 0.011 |
+
+The labeled sets were identical in every case (same number of labeled mules), so the differences come only from LightGBM's multi-threaded nondeterminism described next.
 
 ## Run-to-run variation
 
@@ -88,16 +104,16 @@ These effects matter when a model has very few positive examples, as in bagging 
 
 ### Effect on the reported results
 
-We compared the v2 run with a repeat of the same grids (the first revision-3 run, whose operational-set rows are unaffected by the fixed-set error above).
+We compared the v2 run (main tables) with the final repeat of the same grids (`_v3`, used only for the fixed-set table).
 
 | Comparison | Size of the difference |
 |---|---|
 | Naive, Naive + FLOPTICS, oracle, all methods at c = 100% | Identical |
-| Bagging-based methods at c = 1%, per run | Up to 0.031 AUPRC (HI-Small) and 0.027 (PaySim) |
+| Bagging-based methods at c = 1%, per run | Up to 0.030 AUPRC (HI-Small), 0.007 (LI-Small) and 0.027 (PaySim) |
 | Bagging-based methods at c = 5% and 10%, per run | At most 0.005 |
-| Means over runs | Differ by at most 0.003 (HI-Small) and 0.005 (PaySim) |
+| Means over runs (per method and c) | Differ by at most 0.002 (HI-Small), 0.001 (LI-Small) and 0.005 (PaySim) |
 
-The paired win counts the paper relies on are identical in both runs at every c, on both datasets:
+The paired win counts the paper relies on are identical in both runs at every c, on all three datasets:
 - Naive versus BagPU;
 - BagPU + FLOPTICS versus BagPU.
 

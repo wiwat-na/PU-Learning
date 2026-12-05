@@ -129,7 +129,8 @@ if os.path.exists(_lf):
     if len(_l[_l.model == "Random-RN"][["delay_days", "c", "seed"]].drop_duplicates()) >= 60:
         li = _l
 meta.update(li_done=li is not None)
-nofmt = pd.read_csv(f"{R}/main_grid_nofmt.csv")
+NV = os.environ.get("MULE_NOFMT_VERSION", "_v4")      # v4: ablation re-run with the label-free MinPts rule
+nofmt = pd.read_csv(f"{R}/main_grid_nofmt{NV}.csv")
 gnn = pd.concat([pd.read_csv(f) for f in sorted(glob.glob(f"{R}/gnn_grid_s*.csv"))])
 psb = pd.read_csv(f"{R}/paysim_grid_bal.csv")
 tabs, st = {}, {}
@@ -200,7 +201,7 @@ F = [r"\begin{table}[!t]", r"\centering", r"\caption{Inverted FLOPTICS as a labe
 def _vj(f):
     g = f.replace(".json", f"{V}.json")
     return g if os.path.exists(f"{R}/{g}") else f
-for name, f in (("HI-Small", _vj("invfloptics_filter_full.json")), ("HI-Small, no fmt.", "invfloptics_filter_nofmt.json"),
+for name, f in (("HI-Small", _vj("invfloptics_filter_full.json")), ("HI-Small, no fmt.", f"invfloptics_filter_nofmt{NV}.json"),
                 ("LI-Small", _vj("../results_li/invfloptics_filter_full.json")), ("PaySim, no bal.", _vj("paysim_invfloptics_filter_nobal.json"))):
     if not os.path.exists(f"{R}/{f}"):
         continue

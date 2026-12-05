@@ -57,7 +57,10 @@ T = [r"\begin{table}[!t]", r"\centering",
      r"prevalence vary with the scenario). Fixed: the same accounts for every scenario of a dataset (AMLworld: no illicit "
      r"activity before the end of the training window; PaySim: no fraud received in the training window). AUPRC is the mean "
      r"over delays and seeds; $\tau$ is Kendall's rank correlation of the mean AUPRC of all methods between the two sets; "
-     r"W: runs in which BagPU+FL beats BagPU (operational\,/\,fixed) out of 15 runs on AMLworld and 9 on PaySim.}",
+     r"W: runs in which BagPU+FL beats BagPU (operational\,/\,fixed) out of 15 runs on AMLworld and 9 on PaySim. Both sets are scored by "
+     r"the same models in a repeat run of the main grids; its operational columns differ from the main run used in the other tables by "
+     r"at most 0.002 (HI-Small), 0.001 (LI-Small) and 0.005 (PaySim) in mean AUPRC, because multi-threaded LightGBM is not "
+     r"bit-for-bit deterministic (Section~\ref{sec:setup}); no win count changes.}",
      r"\label{tab:fixedset}", r"\footnotesize", r"\setlength{\tabcolsep}{1.8pt}",
      r"\begin{tabular}{llcccccccc}", r"\toprule",
      r"& & \multicolumn{2}{c}{Naive} & \multicolumn{2}{c}{BagPU} & \multicolumn{2}{c}{BagPU+FL} & & W \\",

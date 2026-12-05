@@ -10,7 +10,7 @@ python code/01_prepare.py                       # labels, USD rates, descriptive
 python code/02_features.py                      # train/val/test window features
 python code/06a_cache_graph_features.py         # 2-hop directed SIGN features + adjacency
 python code/08_main_grid.py full 5              # main grid, default hyper-parameters
-python code/08_main_grid.py nofmt 3             # ablation without payment-format features
+python code/08_main_grid.py nofmt 3             # ablation without payment-format features (first version, MinPts fixed at 5000; the paper uses the section 8 re-run)
 python code/14_tune.py hi                       # PU-only tuning on the validation window
 python code/08_main_grid.py full 5 tuned        # main grid, tuned (add "resume" to continue an interrupted run)
 python code/09_gnn_baselines.py 0
@@ -115,3 +115,10 @@ MULE_D=./data_li MULE_R=./results_li MULE_TAG=li MULE_TP=results_li/tuned_params
 MULE_TP=results/tuned_params_paysim_v2.json MULE_OUT=_v3 python code/11_paysim_grid.py nobal 3 tuned
 MULE_VERSION=_v3 python code/22_fixed_set_table.py
 python code/19_supplementary.py
+
+## 8. Revision 4: the shortcut ablation with the label-free MinPts rule applied (as in all other experiments),
+##    tables, supplementary material and a manifest (SHA-256) of the result files behind the tables
+MULE_D=./data MULE_OUT=_v4 python code/08_main_grid.py nofmt 3
+MULE_VERSION=_v2 python code/15_paper_tables.py
+python code/19_supplementary.py
+python code/23_manifest.py
